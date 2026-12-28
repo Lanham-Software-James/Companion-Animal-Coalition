@@ -7,34 +7,70 @@ on:
     paths:
       - 'wp-content/themes/cac-theme/**'
       - 'wp-content/plugins/cac-shelterluv/**'
+      - 'wp-content/mu-plugins/cac-account-creation.php'
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lightsail-production
+  cancel-in-progress: false
 
 jobs:
   deploy:
-    name: Sync theme and cac-shelterluv plugin to Lightsail
+    name: Sync theme and plugin to Lightsail
     runs-on: ubuntu-latest
+
+    env:
+      LIGHTSAIL_HOST: ${{ secrets.LIGHTSAIL_HOST }}
+      LIGHTSAIL_USER: deploy
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Configure SSH
+        env:
+          SSH_KEY: ${{ secrets.LIGHTSAIL_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.LIGHTSAIL_KNOWN_HOSTS }}
         run: |
-          mkdir -p ~/.ssh
-          echo "${{ secrets.LIGHTSAIL_SSH_KEY }}" > ~/.ssh/deploy_key
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
-          ssh-keyscan -H "${{ secrets.LIGHTSAIL_HOST }}" >> ~/.ssh/known_hosts
+
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
 
       - name: Deploy theme via rsync
         run: |
-          rsync -az --delete \
-            -e "ssh -i ~/.ssh/deploy_key" \
+          rsync -az --delete-delay --delay-updates \
+            --no-owner --no-group \
+            --chmod=D755,F644 \
+            -e "ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes" \
             wp-content/themes/cac-theme/ \
-            admin@${{ secrets.LIGHTSAIL_HOST }}:/var/www/html/wp-content/themes/cac-theme/
+            "${LIGHTSAIL_USER}@${LIGHTSAIL_HOST}:/var/www/html/wp-content/themes/cac-theme/"
+
+      - name: Deploy cac-account-creation MU plugin
+        run: |
+          rsync -az \
+            --no-owner --no-group \
+            --chmod=F644 \
+            -e "ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes" \
+            wp-content/mu-plugins/cac-account-creation.php \
+            "${LIGHTSAIL_USER}@${LIGHTSAIL_HOST}:/var/www/html/wp-content/mu-plugins/cac-account-creation.php"
 
       - name: Deploy cac-shelterluv plugin via rsync
         run: |
-          rsync -az --delete \
-            -e "ssh -i ~/.ssh/deploy_key" \
+          rsync -az --delete-delay --delay-updates \
+            --no-owner --no-group \
+            --chmod=D755,F644 \
+            -e "ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes" \
             wp-content/plugins/cac-shelterluv/ \
-            admin@${{ secrets.LIGHTSAIL_HOST }}:/var/www/html/wp-content/plugins/cac-shelterluv/
+            "${LIGHTSAIL_USER}@${LIGHTSAIL_HOST}:/var/www/html/wp-content/plugins/cac-shelterluv/"
+
+      - name: Cleanup SSH credentials
+        if: always()
+        run: rm -f ~/.ssh/deploy_key
